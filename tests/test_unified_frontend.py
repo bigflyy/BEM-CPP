@@ -282,3 +282,40 @@ def test_muller_modal_auto_on_tetrahedral_obj(tmp_path,points,selected,flag):
     assert p['symmetry_selected']==selected
     cmd,_=command(p)
     assert set(cmd)&{'--c6-pack','--c2-reuse','--mirror-pack','--vertical-reuse'}==({flag} if flag else set())
+
+
+def test_muller_modal_plan_uses_fast_incident_fields_and_old_plans_replay():
+    plan=resolve(args('--task','average','--shape','sciice-column','--threads','4'))
+    cmd,env=command(plan)
+    assert plan['incident']['separable'] and plan['incident']['native'] and plan['incident']['prefetch']
+    assert '--separable-incident-cache' in cmd and '--incident-prefetch' in cmd
+    assert '--release-incident-buffer' not in cmd
+    assert env['BEM_INCIDENT_THREADS']=='2'
+    assert Path(env['BEM_TMATRIX_INCIDENT_LIBRARY'])==R/'bin/libtmatrix_packet.so'
+    # Both packet buffers of a ref7 surface exceed 1 GiB: release them between packets.
+    large=resolve(args('--task','average','--shape','sciice-column','--ref','7','--L','3','--threads','4'))
+    cmd,env=command(large)
+    assert not large['incident']['prefetch'] and large['incident']['buffer_gib']>1
+    assert '--release-incident-buffer' in cmd and '--incident-prefetch' not in cmd
+    assert '--separable-incident-cache' in cmd and env['BEM_INCIDENT_THREADS']=='4'
+    # A plan saved before these options replays its original command and environment.
+    old=dict(plan);old.pop('incident')
+    cmd,env=command(old,resume=True)
+    assert '--release-incident-buffer' in cmd and '--separable-incident-cache' not in cmd
+    assert 'BEM_TMATRIX_INCIDENT_LIBRARY' not in env and 'BEM_INCIDENT_THREADS' not in env
+    fixed=resolve(args('--task','fixed','--shape','sciice-column'))
+    cmd,env=command(fixed)
+    assert fixed['incident'] is None and '--release-incident-buffer' in cmd
+    assert 'BEM_TMATRIX_INCIDENT_LIBRARY' not in env
+
+
+def test_muller_modal_plan_requests_reduced_far_field_grid_and_old_plans_replay():
+    from bem_cli import reduced_band
+    plan=resolve(args('--task','average','--shape','sciice-column','--ka','10'))
+    cmd,_=command(plan)
+    assert plan['angular_band']==int(cmd[cmd.index('--angular-band')+1])<2*plan['L']+4
+    assert plan['angular_band']>plan['L']
+    old=dict(plan);old.pop('angular_band')
+    assert '--angular-band' not in command(old,resume=True)[0]
+    fixed=resolve(args('--task','fixed','--shape','sciice-column'))
+    assert fixed['angular_band'] is None and '--angular-band' not in command(fixed)[0]

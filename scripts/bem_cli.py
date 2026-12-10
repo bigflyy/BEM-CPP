@@ -16,6 +16,7 @@ import time
 ROOT = Path(__file__).resolve().parents[1]
 VERSION = (ROOT / "VERSION").read_text(encoding="ascii").strip()
 DIRAC = ROOT / 'benchmarks/clifford_dielectric_20261115'
+INCIDENT_LIBRARY = ROOT / 'bin/libtmatrix_packet.so'
 GIB = 2**30
 SCIICE_ASPECT = 1.6495721976846451
 TASKS = {
@@ -144,6 +145,20 @@ def geometry(a):
     return shape, 1., 1.052, 20, sym
 
 
+def reduced_band(order, kr):
+    """Latitudes of the far-field grid (it has twice as many longitudes).
+
+    Gauss-Legendre quadrature with `band` nodes projects a field of degree F
+    onto harmonics up to `order` exactly when F+order <= 2*band-1. The far
+    field of sources inside the enclosing sphere has no content above
+    kr+10.5*kr**(1/3) at double precision (the excess-bandwidth rule for 14
+    digits), also when the requested order is smaller than that. The builder's
+    own default, 2*order+4, is kept as the upper limit.
+    """
+    field_degree = math.ceil(kr+10.5*kr**(1/3)+5)
+    return min(2*order+4, max(order+2, math.ceil((order+field_degree+1)/2)+2))
+
+
 def resolve(a):
     import psutil
     a = copy.copy(a)
@@ -259,6 +274,16 @@ def resolve(a):
     disk = shutil.disk_usage(parent).free/GIB
     disk_required = (6*16*modes*modes/GIB+1) if a.task != 'fixed' else .1
     if disk < disk_required+2:raise ValueError(f'Мало диска: нужно {disk_required+2:.2f} GiB с резервом, доступно {disk:.2f}')
+    incident = None
+    if a.method == 'muller' and a.task != 'fixed':
+        # Modal incident fields: evaluate each distinct radius and polar angle once and
+        # rebuild the packet natively. Both packet buffers hold 13 points per panel.
+        buffer_gib = 2*13*panels*6*16/GIB
+        prefetch = buffer_gib <= min(1., .05*ram)
+        # A prefetched packet is prepared while the GPU solves, so it needs few threads.
+        incident = dict(separable=True, native=True, prefetch=prefetch,
+                        threads=min(2 if prefetch else 8, a.threads), buffer_gib=buffer_gib)
+    angular_band = reduced_band(order, kr) if a.method == 'muller' and a.task != 'fixed' else None
     return dict(schema=1,method=a.method,task=a.task,shape=shape,shape_preset='sciice-column' if preset else None,ka=ka,index=[m.real,m.imag],
         wavelength_um=a.wavelength,radius_um=ka*a.wavelength/(2*math.pi),aspect=a.aspect,
         orientation_degrees=a.orientation or [0.,0.,0.],symmetry_requested=a.symmetry,symmetry_selected=symmetry,
@@ -274,7 +299,7 @@ def resolve(a):
         accuracy_target=accuracy,accuracy_certified=False,
         parameter_selection='Initial wavelength/enclosing-sphere estimates; ref and L convergence must be checked separately.',
         memory_scope='Dirac native preflight plus process-tree RSS limit; FMM/ILU reserves are estimates, not allocator bounds.',
-        fft_case=str(a.fft_case.resolve()) if a.fft_case else None,
+        fft_case=str(a.fft_case.resolve()) if a.fft_case else None,incident=incident,angular_band=angular_band,
         particle=a.particle,particle_file=str(a.particle_file.resolve()) if a.particle_file else None,
         obj=str(a.obj.resolve()) if a.obj else None)
 
@@ -323,7 +348,16 @@ def command(plan, resume=False):
         cmd=[py,str(ROOT/'scripts/build_fmm_tmatrix.py'),'--ka',str(p['ka']),'--ri',str(m.real),'--ri-imag',str(m.imag),
              '--wavelength',str(p['wavelength_um']),'--ref',str(p['ref']),'--order',str(p['L']),
              '--tol',str(p['tolerance']),'--max-iters','1000','--ntheta',str(p['ntheta']),
-             '--so3-precision','fp64','--so3-threads',str(min(4,p['threads'])),'--release-incident-buffer','--out',str(out)]
+             '--so3-precision','fp64','--so3-threads',str(min(4,p['threads'])),'--out',str(out)]
+        # Plans saved before the incident options existed keep their original command,
+        # so their checkpoints (signed with the command's options) can still be continued.
+        incident=p.get('incident') or {}
+        cmd+=['--incident-prefetch' if incident.get('prefetch') else '--release-incident-buffer']
+        if incident.get('separable'):
+            cmd+=['--separable-incident-cache']
+            env['BEM_INCIDENT_THREADS']=str(incident['threads'])
+            if incident.get('native'):env['BEM_TMATRIX_INCIDENT_LIBRARY']=str(INCIDENT_LIBRARY)
+        if p.get('angular_band'):cmd+=['--angular-band',str(p['angular_band'])]
         if p['particle'] is not None:cmd+=['--particle',*map(str,p['particle'])]
         elif p['particle_file']:cmd+=['--particle-file',p['particle_file']]
         elif p['obj']:cmd+=['--obj',p['obj'],'--obj-symmetry']
@@ -390,6 +424,13 @@ def ensure_build(p,no_build):
             builds.append(['make',target,*options,'-j2'])
         else:
             result.check_returncode()
+        if p['method']=='muller' and (p.get('incident') or {}).get('native'):
+            library=str(INCIDENT_LIBRARY.relative_to(ROOT))
+            result = subprocess.run(['make','-q',library,'CXX='+compiler],cwd=ROOT)
+            if result.returncode == 1:
+                builds.append(['make',library,'CXX='+compiler])
+            else:
+                result.check_returncode()
     if p['task']=='average' and not (ROOT/'bin/tmatrix_so3_mstm').exists():
         builds.append(['make','bin/tmatrix_so3_mstm'])
     if no_build and builds:raise ValueError('Нужна сборка: '+shlex.join(builds[0])+' (уберите --no-build)')
