@@ -5110,6 +5110,13 @@ void HelmholtzFMM::evaluate_vector_actions_pair_batch3_device(
 #ifdef BEM_DEFAULT_FMM_NEAR_FP32
     pair_m2l_fp32_default = true;
 #endif
+    // A strict action is the FP64 reference for residuals. FP32 leaf phases
+    // and FP32 local-to-point sums in its far field leave a rounding floor
+    // that iterative refinement cannot cross, so they serve the working
+    // iterations only. BEM_FMM_STRICT_FAR_FP64=0 restores the old mixing.
+    const bool strict_far_fp64 =
+        force_pair_fp64 &&
+        bem_env_flag_enabled("BEM_FMM_STRICT_FAR_FP64", true);
     const bool pair_m2l_fp32 =
         !force_pair_fp64 && bem_env_flag_enabled(
             "BEM_FMM_M2L_FP32", pair_m2l_fp32_default);
@@ -5263,7 +5270,7 @@ void HelmholtzFMM::evaluate_vector_actions_pair_batch3_device(
                 max_leaf_sources,                                    \
                 L, n_leaves)
             const bool cache_phase =
-                d_phase_cache_fp32 != nullptr;
+                d_phase_cache_fp32 != nullptr && !strict_far_fp64;
             if (packed_pair_charges &&
                 pair_multi_storage_fp32) {
 #define LAUNCH_PACKED_PAIR_P2M(CACHE_SOURCES, CACHE_PHASE, SHARED_BYTES) \
@@ -5596,7 +5603,7 @@ void HelmholtzFMM::evaluate_vector_actions_pair_batch3_device(
         l2p_fp32_default = true;
 #endif
         const bool request_l2p_fp32 =
-            bem_env_flag_enabled(
+            !strict_far_fp64 && bem_env_flag_enabled(
                 "BEM_FMM_L2P_FP32", l2p_fp32_default);
         double* outputs[] = {
             d_grad_re, d_grad_im, d_hess_re, d_hess_im,
@@ -5629,7 +5636,8 @@ void HelmholtzFMM::evaluate_vector_actions_pair_batch3_device(
                     (size_t)max_shared_bytes;
                 if (cache_l2p) {
                     const bool cache_phase =
-                        d_phase_cache_fp32 != nullptr;
+                        d_phase_cache_fp32 != nullptr &&
+                        !strict_far_fp64;
                     const bool l2p_fp32 =
                         cache_phase && request_l2p_fp32;
                     const cudaError_t attribute_status =
@@ -5686,7 +5694,7 @@ void HelmholtzFMM::evaluate_vector_actions_pair_batch3_device(
                     d_node_centers_cached,                           \
                     L, n_leaves)
             const bool cache_phase =
-                d_phase_cache_fp32 != nullptr;
+                d_phase_cache_fp32 != nullptr && !strict_far_fp64;
             const bool l2p_fp32 =
                 cache_phase && request_l2p_fp32;
             const bool l2p_fp16_phase =
