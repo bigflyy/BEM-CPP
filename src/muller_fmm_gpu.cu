@@ -602,6 +602,170 @@ __global__ void farfield_pair_fp32_accum_kernel(
     }
 }
 
+// Tiled far field for a real exterior wave number, both polarizations.
+//
+// The kernels above give every direction its own block that streams all
+// source points from global memory: 27 doubles per (direction, point) pair,
+// which makes them memory-bound. Here a block owns one direction per thread
+// and the source points pass through shared memory once per block, so the
+// same pairs cost arithmetic only.
+//
+// Phase accuracy: a point is written as x = c + d with c the first point of
+// its tile. exp(-i k r.c) is evaluated once per (direction, tile) in FP64,
+// and the remainder k r.d goes through FP32 sincosf. Tile sums are FP32, the
+// sum over tiles is FP64. The points of a tile are consecutive in panel
+// order, not sorted in space, so d can be as large as the particle and the
+// result is FP32-level like the kernels above, not better (measured at
+// ka=5: 7e-7 against the FP64 kernel, the old FP32 kernel gives 6e-7).
+struct FarfieldCurrentPointers {
+    const double* re[12];
+    const double* im[12];
+};
+
+template <int Tile>
+__global__ void farfield_pair_tiled_kernel(
+    const double* __restrict__ positions,
+    int point_count,
+    const double* __restrict__ directions,
+    int direction_count,
+    FarfieldCurrentPointers currents,
+    double k_real,
+    double2* __restrict__ output)
+{
+    const int direction = blockIdx.x * blockDim.x + threadIdx.x;
+    const bool active = direction < direction_count;
+    const double rx = active ? directions[3 * direction] : 0.0;
+    const double ry = active ? directions[3 * direction + 1] : 0.0;
+    const double rz = active ? directions[3 * direction + 2] : 1.0;
+    const float kx = static_cast<float>(-k_real * rx);
+    const float ky = static_cast<float>(-k_real * ry);
+    const float kz = static_cast<float>(-k_real * rz);
+
+    __shared__ float tile_offset[3][Tile];
+    __shared__ float tile_re[12][Tile];
+    __shared__ float tile_im[12][Tile];
+
+    double total_re[12];
+    double total_im[12];
+#pragma unroll
+    for (int component = 0; component < 12; component++) {
+        total_re[component] = 0.0;
+        total_im[component] = 0.0;
+    }
+    // Every thread takes part in loading each tile, also the lanes of the
+    // last block that have no direction, so the barriers stay uniform.
+    for (int base = 0; base < point_count; base += Tile) {
+        const int count = min(Tile, point_count - base);
+        const double cx = positions[3 * base];
+        const double cy = positions[3 * base + 1];
+        const double cz = positions[3 * base + 2];
+        for (int j = threadIdx.x; j < count; j += blockDim.x) {
+            const int point = base + j;
+            tile_offset[0][j] =
+                static_cast<float>(positions[3 * point] - cx);
+            tile_offset[1][j] =
+                static_cast<float>(positions[3 * point + 1] - cy);
+            tile_offset[2][j] =
+                static_cast<float>(positions[3 * point + 2] - cz);
+#pragma unroll
+            for (int component = 0; component < 12; component++) {
+                tile_re[component][j] =
+                    static_cast<float>(currents.re[component][point]);
+                tile_im[component][j] =
+                    static_cast<float>(currents.im[component][point]);
+            }
+        }
+        __syncthreads();
+        if (active) {
+            float sum_re[12];
+            float sum_im[12];
+#pragma unroll
+            for (int component = 0; component < 12; component++) {
+                sum_re[component] = 0.0f;
+                sum_im[component] = 0.0f;
+            }
+            for (int j = 0; j < count; j++) {
+                const float phase = fmaf(
+                    kx, tile_offset[0][j],
+                    fmaf(ky, tile_offset[1][j], kz * tile_offset[2][j]));
+                float sine;
+                float cosine;
+                sincosf(phase, &sine, &cosine);
+#pragma unroll
+                for (int component = 0; component < 12; component++) {
+                    const float current_real = tile_re[component][j];
+                    const float current_imaginary = tile_im[component][j];
+                    sum_re[component] +=
+                        cosine * current_real - sine * current_imaginary;
+                    sum_im[component] +=
+                        cosine * current_imaginary + sine * current_real;
+                }
+            }
+            double center_sine;
+            double center_cosine;
+            sincos(
+                -k_real * (rx * cx + ry * cy + rz * cz),
+                &center_sine, &center_cosine);
+#pragma unroll
+            for (int component = 0; component < 12; component++) {
+                const double tile_real =
+                    static_cast<double>(sum_re[component]);
+                const double tile_imaginary =
+                    static_cast<double>(sum_im[component]);
+                total_re[component] +=
+                    center_cosine * tile_real - center_sine * tile_imaginary;
+                total_im[component] +=
+                    center_cosine * tile_imaginary + center_sine * tile_real;
+            }
+        }
+        __syncthreads();
+    }
+    if (!active)
+        return;
+
+    const double2 prefactor = make_double2(0.0, -k_real * INV4PI);
+    for (int polarization = 0; polarization < 2; polarization++) {
+        const int offset = 6 * polarization;
+        double2 reduced[6];
+#pragma unroll
+        for (int component = 0; component < 6; component++) {
+            reduced[component] = make_double2(
+                total_re[offset + component],
+                total_im[offset + component]);
+        }
+        const double2 r_dot_j = complex_add(
+            complex_add(
+                complex_scale(reduced[0], rx),
+                complex_scale(reduced[1], ry)),
+            complex_scale(reduced[2], rz));
+        const double2 j_perpendicular[3] = {
+            complex_sub(reduced[0], complex_scale(r_dot_j, rx)),
+            complex_sub(reduced[1], complex_scale(r_dot_j, ry)),
+            complex_sub(reduced[2], complex_scale(r_dot_j, rz))
+        };
+        const double2 r_cross_m[3] = {
+            complex_sub(
+                complex_scale(reduced[5], ry),
+                complex_scale(reduced[4], rz)),
+            complex_sub(
+                complex_scale(reduced[3], rz),
+                complex_scale(reduced[5], rx)),
+            complex_sub(
+                complex_scale(reduced[4], rx),
+                complex_scale(reduced[3], ry))
+        };
+#pragma unroll
+        for (int axis = 0; axis < 3; axis++) {
+            output[
+                3 * (polarization * direction_count + direction) + axis] =
+                complex_mul(
+                    prefactor,
+                    complex_sub(
+                        j_perpendicular[axis], r_cross_m[axis]));
+        }
+    }
+}
+
 __global__ void assemble_combined_near_kernel(
     const int* counts,const int* dofs,const double* values,const double* normals,
     const double* weights,int points,const double* cr,const double* ci,const double* ar,const double* ai,
@@ -1668,7 +1832,35 @@ void MullerGpuAssembly::farfield_pair(
     const bool fp32_accum = fp32_accum_value == nullptr
         ? fp32_accum_default
         : std::strcmp(fp32_accum_value, "0") != 0;
-    if (k_exterior.imag() == 0.0 && fast_phase && fp32_accum) {
+    // The tiled kernel replaces the FP32 path unless BEM_FARFIELD_TILED=0.
+    const char* tiled_value = std::getenv("BEM_FARFIELD_TILED");
+    const bool tiled = tiled_value == nullptr ||
+        std::strcmp(tiled_value, "0") != 0;
+    if (k_exterior.imag() == 0.0 && fast_phase && fp32_accum && tiled) {
+        FarfieldCurrentPointers currents;
+        for (int polarization = 0; polarization < 2; polarization++) {
+            for (int component = 0; component < 6; component++) {
+                currents.re[6 * polarization + component] =
+                    d_farfield_current_re[polarization][component];
+                currents.im[6 * polarization + component] =
+                    d_farfield_current_im[polarization][component];
+            }
+        }
+        // One direction per thread. Smaller blocks keep every multiprocessor
+        // busy when a low order asks for few directions.
+        const int direction_block = direction_count >= 16384 ? 128 : 64;
+        const int direction_grid =
+            (direction_count + direction_block - 1) / direction_block;
+        farfield_pair_tiled_kernel<128>
+            <<<direction_grid, direction_block>>>(
+                d_mass_positions,
+                mass_points,
+                d_farfield_directions,
+                direction_count,
+                currents,
+                k_exterior.real(),
+                static_cast<double2*>(d_farfield_output));
+    } else if (k_exterior.imag() == 0.0 && fast_phase && fp32_accum) {
         if (reduction_block == 64)
             LAUNCH_FARFIELD_PAIR_FP32_ACCUM(64);
         else if (reduction_block == 256)
