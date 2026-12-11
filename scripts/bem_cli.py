@@ -277,9 +277,10 @@ def resolve(a):
     incident = None
     if a.method == 'muller' and a.task != 'fixed':
         # Modal incident fields: evaluate each distinct radius and polar angle once and
-        # rebuild the packet natively. Both packet buffers hold 13 points per panel.
+        # rebuild the packet natively. One packet buffer holds both polarizations at
+        # 13 points per panel; prefetch keeps two such buffers alive.
         buffer_gib = 2*13*panels*6*16/GIB
-        prefetch = buffer_gib <= min(1., .05*ram)
+        prefetch = 2*buffer_gib <= min(1., .05*ram)
         # A prefetched packet is prepared while the GPU solves, so it needs few threads.
         incident = dict(separable=True, native=True, prefetch=prefetch,
                         threads=min(2 if prefetch else 8, a.threads), buffer_gib=buffer_gib)
