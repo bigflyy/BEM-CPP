@@ -41,12 +41,12 @@ def main():
         else:
             line.append('T not comparable')
         if reference_mueller is not None and mueller is not None and mueller.shape == reference_mueller.shape:
-            # average.json stores [angle][row][column]; M11 is element [0][0].
-            m11 = reference_mueller[:, 0, 0][:, None, None]
+            # average.json stores [row][column][angle]; M11 is element [0][0].
+            m11 = reference_mueller[0, 0][None, None, :]
             relative = np.abs(mueller - reference_mueller) / m11
             worst = np.unravel_index(np.argmax(relative), relative.shape)
-            line.append(f'max |dM_ij|/M11 {100 * relative.max():.3e} % at angle index {worst[0]}, '
-                        f'element {worst[1] + 1}{worst[2] + 1}')
+            line.append(f'max |dM_ij|/M11 {100 * relative.max():.3e} % at angle index {worst[2]}, '
+                        f'element {worst[0] + 1}{worst[1] + 1}')
         else:
             line.append('Mueller not comparable')
         print(' '.join(line))
