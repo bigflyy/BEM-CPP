@@ -333,3 +333,12 @@ def test_muller_tight_control_tolerance_is_opt_in():
     # The builder accepts the option only together with C6 packing.
     plain=resolve(args('--task','average','--shape','sphere','--tight-tol','1e-9'))
     assert '--c6-pack' not in command(plain)[0] and '--adaptive-tight-tol' not in command(plain)[0]
+
+
+def test_muller_modal_plan_uses_production_singular_quadrature_and_old_plans_replay():
+    plan=resolve(args('--task','average','--shape','sciice-column','--ka','5'))
+    assert plan['duffy_order']==6 and command(plan)[1]['BEM_TMATRIX_DUFFY_ORDER']=='6'
+    old=dict(plan);old.pop('duffy_order')
+    assert 'BEM_TMATRIX_DUFFY_ORDER' not in command(old,resume=True)[1]
+    fixed=resolve(args('--task','fixed','--shape','sciice-column'))
+    assert fixed['duffy_order'] is None and 'BEM_TMATRIX_DUFFY_ORDER' not in command(fixed)[1]

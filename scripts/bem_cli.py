@@ -240,6 +240,11 @@ def resolve(a):
     if tight is not None:
         if a.method != 'muller' or a.task == 'fixed':raise ValueError('--tight-tol относится к T-матрице Мюллера')
         if not math.isfinite(tight) or not 1e-12 <= tight <= tol:raise ValueError('--tight-tol: от 1e-12 до --tol')
+    # Singular (Duffy) quadrature order of the Muller T-matrix worker. Its built-in
+    # default, 4, leaves the symmetry audits of weak high-order columns just above
+    # their 1e-4 limits (ka=5: 1.46e-4, every column is then solved singly); 6 is the
+    # production launcher's value (scripts/run_large_tmatrix.py) and passes them.
+    duffy = 6 if a.method == 'muller' and a.task != 'fixed' else None
     available = psutil.virtual_memory().available/GIB
     ram = min(a.ram_gib or max(.25, available-4), max(.25,available-2))
     if a.ram_gib is not None:finite_positive(a.ram_gib,'ram-gib')
@@ -296,7 +301,7 @@ def resolve(a):
     return dict(schema=1,method=a.method,task=a.task,shape=shape,shape_preset='sciice-column' if preset else None,ka=ka,index=[m.real,m.imag],
         wavelength_um=a.wavelength,radius_um=ka*a.wavelength/(2*math.pi),aspect=a.aspect,
         orientation_degrees=a.orientation or [0.,0.,0.],symmetry_requested=a.symmetry,symmetry_selected=symmetry,
-        geometry_symmetries=detected,muller_auto_reductions=reductions,ref=ref,L=order,degree=degree if dirac else None,tolerance=tol,tight_tolerance=tight,
+        geometry_symmetries=detected,muller_auto_reductions=reductions,ref=ref,L=order,degree=degree if dirac else None,tolerance=tol,tight_tolerance=tight,duffy_order=duffy,
         backend=backend if dirac else 'fmm',
         global_patches=patches if sector_t and preconditioner!='panel' else None,
         batch_size=batch if dirac and a.task!='fixed' else None,
@@ -396,6 +401,9 @@ def command(plan, resume=False):
                        BEM_TMATRIX_VERTICAL_PRECONDITIONER='1',BEM_TMATRIX_ORBIT_NODES='50')
         env.update(BEM_TMATRIX_PRISM_ASPECT=str(p['aspect']),BEM_TMATRIX_RESIDENT_MEMORY_MB=str(max(64,min(2048,int(p['ram_budget_gib']*64)))))
         if p['ka']<=1:env.update(BEM_FARFIELD_FAST_PHASE='0',BEM_FARFIELD_FP32_ACCUM='0')
+        # Absent in plans saved before this option: their checkpoints are signed with the
+        # worker's environment and continue with the order they started with.
+        if p.get('duffy_order'):env['BEM_TMATRIX_DUFFY_ORDER']=str(p['duffy_order'])
         if p['obj'] and sym=='d6h':env['BEM_TMATRIX_GEOMETRY_D6H']='1'
         return cmd,env
     cmd=[str(ROOT/'bin/bem_cuda_fmm'),'--solver','fmm','--system','pmchwt','--ka',str(p['ka']),'--ri',str(m.real),str(m.imag),
