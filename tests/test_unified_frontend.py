@@ -319,3 +319,17 @@ def test_muller_modal_plan_requests_reduced_far_field_grid_and_old_plans_replay(
     assert '--angular-band' not in command(old,resume=True)[0]
     fixed=resolve(args('--task','fixed','--shape','sciice-column'))
     assert fixed['angular_band'] is None and '--angular-band' not in command(fixed)[0]
+
+
+def test_muller_tight_control_tolerance_is_opt_in():
+    plan=resolve(args('--task','average','--shape','sciice-column','--ka','5','--tol','1e-5'))
+    assert plan['tight_tolerance'] is None and '--adaptive-tight-tol' not in command(plan)[0]
+    chosen=resolve(args('--task','average','--shape','sciice-column','--tol','1e-5','--tight-tol','3e-6'))
+    cmd,_=command(chosen)
+    assert '--c6-pack' in cmd and float(cmd[cmd.index('--adaptive-tight-tol')+1])==3e-6
+    for extra in (('--tight-tol','1e-4'),('--task','fixed','--tight-tol','1e-6')):
+        with pytest.raises(ValueError):
+            resolve(args('--task','average','--shape','sciice-column','--tol','1e-5',*extra))
+    # The builder accepts the option only together with C6 packing.
+    plain=resolve(args('--task','average','--shape','sphere','--tight-tol','1e-9'))
+    assert '--c6-pack' not in command(plain)[0] and '--adaptive-tight-tol' not in command(plain)[0]

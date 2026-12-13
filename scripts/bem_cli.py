@@ -55,6 +55,7 @@ def register(subparsers):
     p.add_argument('--ref', type=int, help='эксперт: переопределить начальное измельчение')
     p.add_argument('--L', type=int, help='эксперт: переопределить угловой порядок T-матрицы')
     p.add_argument('--tol', type=float, help='эксперт: невязка линейной системы')
+    p.add_argument('--tight-tol', type=float, help='эксперт, Мюллер: невязка контрольных столбцов симметрии и повторов пакетов C6 (по умолчанию выключено)')
     p.add_argument('--fft-case', type=Path, help='Мюллер, встроенная призма: каталог проверенного сжатого FFT с service_assets.json')
     p.add_argument('--backend', choices=('auto','dense','fmm-sector'), default='auto', help='только Дирак')
     p.add_argument('--dirac-preconditioner',choices=('auto','panel','hierarchical','full-p1'),default='auto',help='Dirac/FMM: full-p1 включает пакетную сокращённую P1-поправку; auto выбирает panel при нехватке RAM')
@@ -232,6 +233,13 @@ def resolve(a):
     if not 1 <= order <= 256:raise ValueError('L вне диапазона выбранного метода')
     tol = a.tol if a.tol is not None else min(1e-8 if a.method == 'dirac' or ka<=1 else 1e-5,accuracy/1000)
     if not math.isfinite(tol) or not 1e-12 <= tol < 1:raise ValueError('--tol: от 1e-12 до 1 (не включая 1)')
+    # Opt-in: solve the independent symmetry control columns and failed C6 packets to a
+    # tighter tolerance (the builder's --adaptive-tight-tol). Not a default: at ka=5,
+    # ref 3 the audit errors did not move with a 10x tighter solve (speedup/REPORT.md).
+    tight = a.tight_tol
+    if tight is not None:
+        if a.method != 'muller' or a.task == 'fixed':raise ValueError('--tight-tol относится к T-матрице Мюллера')
+        if not math.isfinite(tight) or not 1e-12 <= tight <= tol:raise ValueError('--tight-tol: от 1e-12 до --tol')
     available = psutil.virtual_memory().available/GIB
     ram = min(a.ram_gib or max(.25, available-4), max(.25,available-2))
     if a.ram_gib is not None:finite_positive(a.ram_gib,'ram-gib')
@@ -288,7 +296,7 @@ def resolve(a):
     return dict(schema=1,method=a.method,task=a.task,shape=shape,shape_preset='sciice-column' if preset else None,ka=ka,index=[m.real,m.imag],
         wavelength_um=a.wavelength,radius_um=ka*a.wavelength/(2*math.pi),aspect=a.aspect,
         orientation_degrees=a.orientation or [0.,0.,0.],symmetry_requested=a.symmetry,symmetry_selected=symmetry,
-        geometry_symmetries=detected,muller_auto_reductions=reductions,ref=ref,L=order,degree=degree if dirac else None,tolerance=tol,
+        geometry_symmetries=detected,muller_auto_reductions=reductions,ref=ref,L=order,degree=degree if dirac else None,tolerance=tol,tight_tolerance=tight,
         backend=backend if dirac else 'fmm',
         global_patches=patches if sector_t and preconditioner!='panel' else None,
         batch_size=batch if dirac and a.task!='fixed' else None,
@@ -379,6 +387,9 @@ def command(plan, resume=False):
                 if sym=='d6h':cmd+=['--c2-reuse']
                 elif sym=='c6v':cmd+=['--vertical-reuse']
                 if sym=='d6h':cmd+=['--mirror-pack']
+            # Absent in plans saved before this option, whose checkpoints then continue unchanged.
+            if p.get('tight_tolerance') and '--c6-pack' in cmd:
+                cmd+=['--adaptive-tight-tol',str(p['tight_tolerance'])]
         if sym!='d6h':env['BEM_TMATRIX_SECTOR_GMRES']='0'
         elif sym=='d6h':
             env.update(BEM_TMATRIX_D6H_MESH='1',BEM_TMATRIX_SECTOR_GMRES='1',
