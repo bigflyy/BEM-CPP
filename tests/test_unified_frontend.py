@@ -342,3 +342,19 @@ def test_muller_modal_plan_uses_production_singular_quadrature_and_old_plans_rep
     assert 'BEM_TMATRIX_DUFFY_ORDER' not in command(old,resume=True)[1]
     fixed=resolve(args('--task','fixed','--shape','sciice-column'))
     assert fixed['duffy_order'] is None and 'BEM_TMATRIX_DUFFY_ORDER' not in command(fixed)[1]
+
+
+def test_explicit_symmetry_gets_the_solver_defaults_of_the_auto_path():
+    plan=resolve(args('--task','average','--shape','sciice-column','--symmetry','d6h'))
+    env=command(plan)[1]
+    assert env['BEM_FMM_P2P_DOUBLE_SINGLE']=='1' and env['BEM_FMM_P2P_DS_FACTORED']=='1'
+    assert env['BEM_TMATRIX_SYMMETRY_WARM_START']=='1' and env['BEM_TMATRIX_SECTOR_RECYCLE_RANK']=='8'
+    c6=command(resolve(args('--task','average','--shape','sciice-column','--symmetry','c6')))[1]
+    assert c6['BEM_FMM_P2P_DOUBLE_SINGLE']=='1' and 'BEM_TMATRIX_SYMMETRY_WARM_START' not in c6
+    old=dict(plan);old.pop('explicit_symmetry_solver')
+    assert 'BEM_FMM_P2P_DOUBLE_SINGLE' not in command(old,resume=True)[1]
+    # The auto path leaves these to the builder's particle dispatch.
+    auto=resolve(args('--task','average','--shape','sciice-column'))
+    assert auto['explicit_symmetry_solver'] is None and 'BEM_FMM_P2P_DOUBLE_SINGLE' not in command(auto)[1]
+    fixed=resolve(args('--task','fixed','--shape','sciice-column','--symmetry','none'))
+    assert 'BEM_FMM_P2P_DOUBLE_SINGLE' not in command(fixed)[1]

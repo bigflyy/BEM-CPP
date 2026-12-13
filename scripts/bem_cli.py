@@ -301,7 +301,7 @@ def resolve(a):
     return dict(schema=1,method=a.method,task=a.task,shape=shape,shape_preset='sciice-column' if preset else None,ka=ka,index=[m.real,m.imag],
         wavelength_um=a.wavelength,radius_um=ka*a.wavelength/(2*math.pi),aspect=a.aspect,
         orientation_degrees=a.orientation or [0.,0.,0.],symmetry_requested=a.symmetry,symmetry_selected=symmetry,
-        geometry_symmetries=detected,muller_auto_reductions=reductions,ref=ref,L=order,degree=degree if dirac else None,tolerance=tol,tight_tolerance=tight,duffy_order=duffy,
+        geometry_symmetries=detected,muller_auto_reductions=reductions,ref=ref,L=order,degree=degree if dirac else None,tolerance=tol,tight_tolerance=tight,explicit_symmetry_solver=bool(a.method=='muller' and a.task!='fixed' and a.symmetry!='auto') or None,duffy_order=duffy,
         backend=backend if dirac else 'fmm',
         global_patches=patches if sector_t and preconditioner!='panel' else None,
         batch_size=batch if dirac and a.task!='fixed' else None,
@@ -401,6 +401,15 @@ def command(plan, resume=False):
                        BEM_TMATRIX_VERTICAL_PRECONDITIONER='1',BEM_TMATRIX_ORBIT_NODES='50')
         env.update(BEM_TMATRIX_PRISM_ASPECT=str(p['aspect']),BEM_TMATRIX_RESIDENT_MEMORY_MB=str(max(64,min(2048,int(p['ram_budget_gib']*64)))))
         if p['ka']<=1:env.update(BEM_FARFIELD_FAST_PHASE='0',BEM_FARFIELD_FP32_ACCUM='0')
+        # An explicit --symmetry turns the builder's own particle dispatch off, and with it
+        # the solver defaults that dispatch sets (build_fmm_tmatrix.py, particle_symmetry
+        # 'auto'): the double-single strict near field and, for D6h, the symmetry warm start
+        # of the second phase code and sector recycling. Give the explicit path the same.
+        # Absent in plans saved before this option, like the Duffy order below.
+        if p.get('explicit_symmetry_solver'):
+            env.update(BEM_FMM_P2P_DOUBLE_SINGLE='1',BEM_FMM_P2P_DS_FACTORED='1',
+                       BEM_FMM_P2P_DS_THREADS='64',BEM_FMM_P2P_DS_LEAF_SPLIT='32')
+            if sym=='d6h':env.update(BEM_TMATRIX_SECTOR_RECYCLE_RANK='8',BEM_TMATRIX_SYMMETRY_WARM_START='1')
         # Absent in plans saved before this option: their checkpoints are signed with the
         # worker's environment and continue with the order they started with.
         if p.get('duffy_order'):env['BEM_TMATRIX_DUFFY_ORDER']=str(p['duffy_order'])
