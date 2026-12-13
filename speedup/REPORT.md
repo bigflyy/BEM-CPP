@@ -15,6 +15,10 @@ are noisy: ka = 5 (ref 3, L = 16, 18,432 unknowns) and ka = 10 (ref 4, L = 27, 7
 | ka = 5, ref 3, L = 16 | rejected after 190 s (no result) | 78 s | - |
 | ka = 10, ref 4, L = 27 | 1649 s | 708 s | 2.33x |
 
+With the symmetry given explicitly (`--symmetry d6h`, the example of AGENTS.md) the branch itself went from
+341 s to 72 s at ka = 5 and from 1548 s to 701 s at ka = 10 once that path got the solver settings of the
+auto path (section 3); results agree with the auto path to 2.7e-6 in T and 0.0003 % of M11.
+
 End-to-end times of `speedup/bench_case.sh` (runs `k5_duffy6`, `k10_duffy6`, upstream `k10_base`). At ka = 10
 the branch differs from upstream by 4.0e-5 in the T-matrix (relative) and by at most 0.0070 % of M11 in the 16
 orientation-averaged Mueller elements; the difference comes from the more accurate singular quadrature
@@ -84,6 +88,7 @@ deciding. Not changed here: it alters an acceptance gate.
 | Change | Effect | Evidence |
 |---|---|---|
 | Front end sets the production singular quadrature order, Duffy 6 | ka = 5: 448 s -> 78 s; ka = 10: 1454 s -> 708 s | section 2 |
+| Explicit `--symmetry` gets the auto path's solver settings: double-single strict near field, and for D6h the symmetry warm start and sector recycling rank 8 | `--symmetry d6h`: ka = 5 341 s -> 72 s, ka = 10 1548 s -> 701 s | runs `k5_d6h_old/new`, `k10_d6h_old/new`. Strict checks 700 s -> 232 s and iterations 759 s -> 384 s at ka = 10; without the warm start 9 (ka = 10) and 42 (ka = 5) packets also failed the phase-code check and were solved again |
 | Strict FMM action fully FP64 (1efc3be) | the ka = 5 case converges instead of being rejected | section 1 |
 | Front end uses the separable incident cache, native packet kernels and prefetch (d2b49d9, 218de64) | incident fields 3.87 s -> 0.375 s per 12-mode packet on 330k points | `speedup/bench_incident.py`, CPU, difference 6e-15. Inside the ka = 10 run: 187 s -> 22 s (stall 187 s -> 5 s) |
 | Front end asks for a far-field grid sized to the field's bandwidth, `reduced_band` (d2b49d9) | 0.40-0.54x directions at ka 5-20, 0.30x at ka = 80 | `speedup/check_angular_band.py`, CPU, coefficient difference <= 7e-14; `tests/test_angular_band.py`. Inside the ka = 10 run, together with the tiled kernel: far field 41 s -> 6.5 s |
@@ -121,11 +126,8 @@ Three fresh reviewers (Claude Opus, reading only) looked for further speedups in
 branch: GPU kernels, solver strategy, and the pipeline around the solves. Their claims marked "checked" were
 verified against the code by the author of this report; the gains are their estimates, not measurements.
 
-1. **Explicit `--symmetry d6h` runs a weaker solver than `--symmetry auto`** (checked:
-   `scripts/build_fmm_tmatrix.py:184-203` sets the symmetry warm start, sector recycling rank 8 and the
-   double-single strict near field only on the auto path; `scripts/bem_cli.py` sets none of them). The second
-   phase code is then solved cold. AGENTS.md's own example uses this path. Under an hour; expected up to 45 %
-   of iterations and strict checks on that path.
+1. Done on 2026-12-13 (section 3): the explicit `--symmetry` path ran without the symmetry warm start, sector
+   recycling and the double-single strict near field that the auto path sets.
 2. **Audit measure for negligible columns** (section 2). Hours; needs the owner's decision.
 3. **Choose L from the repository's own cutoff study instead of the sphere rule** (`scripts/bem_cli.py`, L =
    kr + 4 kr^(1/3) + 2; `benchmarks/cutoff_study_20261027/summary.json`; not checked). The reviewer derives
