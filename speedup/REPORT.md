@@ -6,7 +6,7 @@ residual tolerance, same symmetry audit limits, same output order.
 
 All GPU measurements here are from two small cases on an RTX 4070 Laptop that other jobs shared, so wall times
 are noisy: ka = 5 (ref 3, L = 16, 18,432 unknowns) and ka = 10 (ref 4, L = 27, 71,424 unknowns), tolerance 1e-5,
-`--symmetry auto`. Nothing was measured at ka >= 20 or on the RTX 3090 Ti: its card was busy the whole time.
+`--symmetry auto`. One ka = 20 pair of runs was started on the RTX 3090 Ti and stopped unfinished (section 2a).
 
 ## 0. Result
 
@@ -23,6 +23,9 @@ End-to-end times of `speedup/bench_case.sh` (runs `k5_duffy6`, `k10_duffy6`, ups
 the branch differs from upstream by 4.0e-5 in the T-matrix (relative) and by at most 0.0070 % of M11 in the 16
 orientation-averaged Mueller elements; the difference comes from the more accurate singular quadrature
 (section 2). With the quadrature unchanged the difference was 2.0e-6 and 0.00011 %.
+
+At ka = 20 the front end is still unusable in practice, for upstream and for this branch alike: about 14 h
+against the 1 h of the owner's production launcher (section 2a).
 
 Where the ka = 10 gain comes from: symmetry packets no longer rejected (1454 s -> 708 s, section 2), incident
 fields 187 s -> 10 s and far field 41 s -> 3.5 s (section 3).
@@ -82,6 +85,22 @@ audited error is about 1e-14 of the largest column. A larger L or another shape 
 cannot influence any result. A gate of the form `error <= 1e-4 * max(norm of the column, nu * largest control
 column norm)` with a small nu (1e-6) would keep strong columns at today's limit and stop negligible ones from
 deciding. Not changed here: it alters an acceptance gate.
+
+## 2a. ka = 20: the audits fail again, for upstream and for this branch
+
+ka = 20, ref 5, L = 36, tolerance 1e-5, `--symmetry auto`, RTX 3090 Ti (2026-12-14, through the remote GPU queue;
+`speedup/remote/queue_case.sh`). Both runs were cancelled unfinished after 2.6 h (upstream) and 5.2 h (branch):
+
+- Both fail the symmetry audits and solve all 2736 columns as 1368 single pairs of about 37 s each, about 14 h
+  per run: C2 audit 1.40e-4 (upstream, Duffy 4) and 1.395e-4 (branch, Duffy 6) against 1e-4; C6 audit packet,
+  largest phase-code difference 8.6e-4 in both. Here the first, strong audit column is already at 4e-5, so the
+  defect is not confined to negligible columns, and the Duffy order does not help.
+- On the 393 pairs that both runs had solved, the branch is 1.066 times faster (10791 s -> 10122 s): incident
+  stall 263 s -> 0.4 s, far field 274 s -> 47 s; iterations and strict checks are the same within noise.
+- The owner's saved ka = 20 run of the same size (3655 s, section 4) came from the production launcher. So the
+  front end's solver settings do not give a symmetric enough discrete operator at this size, and the fix of
+  section 2 is valid only for the small cases measured. Giving the front end the production settings per mesh
+  level (section 5, item 7) is the first thing to do for ka >= 20; it was not done here.
 
 ## 3. Changes on this branch
 
@@ -147,7 +166,7 @@ verified against the code by the author of this report; the gains are their esti
 8. Before more work on incident fields at ka >= 40: sum `incident_wait_s`, not `incident_field_s`, in the
    owner's runs; with prefetch most of the 4672 s may already overlap the solves.
 
-Not measured: ka >= 20, and anything on the RTX 3090 Ti.
+Not measured: a complete run at ka >= 20.
 
 The upstream owner has 17 uncommitted modified source files in his own checkout
 (`~/neuro/BEM-CPP-analytic-alpha`), so this branch may conflict with his current work.
