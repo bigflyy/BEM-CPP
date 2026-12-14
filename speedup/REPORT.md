@@ -97,6 +97,12 @@ ka = 20, ref 5, L = 36, tolerance 1e-5, `--symmetry auto`, RTX 3090 Ti (2026-12-
   defect is not confined to negligible columns, and the Duffy order does not help.
 - On the 393 pairs that both runs had solved, the branch is 1.066 times faster (10791 s -> 10122 s): incident
   stall 263 s -> 0.4 s, far field 274 s -> 47 s; iterations and strict checks are the same within noise.
+- A tighter solve does not help here either: with the control columns at 1e-6 (`--tight-tol 1e-6`, run
+  `k20_tight`, stopped after 8 minutes) the C2 audit was 1.86e-4, and the strong first audit column stayed at
+  4e-5. The owner's own ka = 20 runs of October (`run_tmatrix_day.py`, tolerance 1e-6, L = 44) passed the same
+  audit at 5.4e-5 with the default Duffy order and at 1.2e-5 with Duffy 6, so the difference lies in the
+  operator settings of his launchers (FMM layout and accuracy, preconditioner), not in tolerance or Duffy
+  order alone.
 - The owner's saved ka = 20 run of the same size (3655 s, section 4) came from the production launcher. So the
   front end's solver settings do not give a symmetric enough discrete operator at this size, and the fix of
   section 2 is valid only for the small cases measured. Giving the front end the production settings per mesh
